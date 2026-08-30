@@ -8,7 +8,6 @@ namespace StardewMate.Mod.Knowledge;
 /// <summary>Answers bounded, read-only questions from the current game state.</summary>
 internal sealed class LocalKnowledgeQueryService : IKnowledgeQueryService
 {
-    private const int MaximumGiftCandidates = 2000;
     private const int MaximumGiftResultsPerGroup = 8;
     private const int MaximumBundleLines = 12;
 
@@ -84,33 +83,18 @@ internal sealed class LocalKnowledgeQueryService : IKnowledgeQueryService
         if (npc is null)
             return KnowledgeQueryResult.Unavailable("礼物喜好", $"找不到名为“{name}”的村民，无法可靠回答。");
 
-        List<string> loved = new();
-        List<string> liked = new();
-        foreach (string itemId in Game1.objectData.Keys.Take(MaximumGiftCandidates))
+        if (!Game1.NPCGiftTastes.TryGetValue(npc.Name, out string? rawTaste)
+            || string.IsNullOrWhiteSpace(rawTaste))
         {
-            try
-            {
-                Item item = ItemRegistry.Create($"(O){itemId}");
-                if (!item.canBeGivenAsGift())
-                    continue;
-
-                int taste = npc.getGiftTasteForThisItem(item);
-                List<string>? target = taste switch
-                {
-                    0 => loved,
-                    2 => liked,
-                    _ => null
-                };
-                if (target is null || target.Contains(item.DisplayName, StringComparer.CurrentCulture))
-                    continue;
-
-                target.Add(item.DisplayName);
-            }
-            catch
-            {
-                // Modded or contextual items can reject generic construction; omit them.
-            }
+            return KnowledgeQueryResult.Unavailable("礼物喜好", $"当前游戏数据没有 {name} 的个人礼物偏好条目。");
         }
+
+        string[] fields = rawTaste.Split('/');
+        if (fields.Length < 4)
+            return KnowledgeQueryResult.Unavailable("礼物喜好", $"{name} 的礼物偏好数据格式无法可靠解析。");
+
+        List<string> loved = this.ParseGiftItemNames(fields[1]);
+        List<string> liked = this.ParseGiftItemNames(fields[3]);
 
         string displayName = string.IsNullOrWhiteSpace(npc.displayName) ? npc.Name : npc.displayName;
         List<string> lines = new();
@@ -121,8 +105,21 @@ internal sealed class LocalKnowledgeQueryService : IKnowledgeQueryService
         if (lines.Count == 0)
             return KnowledgeQueryResult.Unavailable("礼物喜好", $"本地数据中没有可可靠列出的 {displayName} 礼物喜好。");
 
-        lines.Add("以上是从当前游戏数据逐项验证的部分示例。");
+        lines.Add("以上仅列当前游戏数据中的个人偏好条目；通用礼物规则未重复列出。");
         return new KnowledgeQueryResult(true, $"{displayName} 的礼物喜好", lines);
+    }
+
+    private List<string> ParseGiftItemNames(string rawItemIds)
+    {
+        List<string> names = new();
+        foreach (string itemId in rawItemIds.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string itemName = this.GetItemName(itemId);
+            if (!names.Contains(itemName, StringComparer.CurrentCulture))
+                names.Add(itemName);
+        }
+
+        return names;
     }
 
     private KnowledgeQueryResult QueryCommunityCenter()

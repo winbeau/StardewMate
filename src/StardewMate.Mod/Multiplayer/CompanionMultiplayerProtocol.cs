@@ -38,7 +38,8 @@ internal static class CompanionMultiplayerProtocol
         if (message is null
             || message.ProtocolVersion != CompanionStateMessage.CurrentProtocolVersion
             || message.SaveId != expectedSaveId
-            || message.StateVersion < minimumStateVersion
+            || message.StateVersion <= 0
+            || message.StateVersion <= minimumStateVersion
             || !Enum.IsDefined(typeof(CompanionMode), message.Mode)
             || !IsValidText(message.Status)
             || !IsValidText(message.CurrentTask)
