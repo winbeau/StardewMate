@@ -6,7 +6,7 @@ namespace StardewMate.Mod.Persistence;
 
 public sealed class StardewMateSaveData
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
@@ -15,6 +15,10 @@ public sealed class StardewMateSaveData
     public bool Enabled { get; set; }
 
     public string Personality { get; set; } = CompanionPersonality.Default;
+
+    public bool AppearanceConfigured { get; set; }
+
+    public CompanionAppearanceData Appearance { get; set; } = new();
 
     public CompanionMemoryState Memory { get; set; } = new();
 

@@ -1,9 +1,13 @@
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Locations;
 using StardewValley.Pathfinding;
 using StardewValley.Tools;
 using StardewMate.Core.Tasks;
+using StardewMate.Mod.Appearance;
+using StardewMate.Mod.Persistence;
 
 namespace StardewMate.Mod.Companion;
 
@@ -24,6 +28,8 @@ internal sealed class CompanionController
     private readonly int autonomyDelayTicks;
 
     private CompanionActor? actor;
+    private ShadowFarmer? remotePresentation;
+    private CompanionAppearanceData appearance = new();
     private int pathCooldown;
     private int idleTicks;
     private int stalledTicks;
@@ -34,6 +40,7 @@ internal sealed class CompanionController
     private Point? trashTargetTile;
     private string status = "等待生成";
     private string? failureReason;
+    private bool drawFailureLogged;
 
     public CompanionController(
         IModHelper helper,
@@ -52,6 +59,15 @@ internal sealed class CompanionController
 
     public CompanionActor? Actor => this.actor;
 
+    public void SetAppearance(CompanionAppearanceData value)
+    {
+        this.appearance = value.Copy();
+        if (this.actor is not null)
+            this.actor.ApplyAppearance(this.appearance);
+        if (this.remotePresentation is not null)
+            CompanionAppearanceService.Apply(this.remotePresentation, this.appearance);
+    }
+
     public void EnsureSpawned()
     {
         if (!Context.IsWorldReady || !Context.IsMainPlayer || this.actor is not null)
@@ -59,8 +75,11 @@ internal sealed class CompanionController
 
         this.RemoveDuplicateCompanions();
 
-        GameLocation location = Game1.player.currentLocation;
-        Point spawnTile = this.FindSafeNearbyTile(location, Game1.player.TilePoint);
+        Farm location = Game1.getFarm();
+        Point farmhouseEntry = location.GetMainFarmHouseEntry();
+        Point spawnTile = this.FindSafeNearbyTile(
+            location,
+            new Point(farmhouseEntry.X, farmhouseEntry.Y + 1));
         AnimatedSprite sprite = new(
             CompanionSpriteFactory.AssetName.Replace('/', '\\'),
             0,
@@ -75,7 +94,9 @@ internal sealed class CompanionController
             portrait: null,
             eventActor: false)
         {
-            displayName = "StardewMate"
+            displayName = "StardewMate",
+            farmerPassesThrough = true,
+            HideShadow = true
         };
         location.addCharacter(visual);
 
@@ -88,6 +109,7 @@ internal sealed class CompanionController
             MaxItems = 36
         };
         this.actor = new CompanionActor(visual, shadow);
+        this.actor.ApplyAppearance(this.appearance);
         this.lastPosition = visual.Position;
         this.status = "已出现，正在跟随房主";
         this.failureReason = null;
@@ -103,6 +125,8 @@ internal sealed class CompanionController
         if (this.actor is null)
             return;
 
+        this.actor.Visual.farmerPassesThrough = true;
+        this.actor.Visual.HideShadow = true;
         this.actor.SyncShadow();
         this.TickProgressWatchdog();
 
@@ -183,10 +207,43 @@ internal sealed class CompanionController
         };
     }
 
+    public void Draw(SpriteBatch spriteBatch, bool enabled)
+    {
+        if (!enabled || !Context.IsWorldReady)
+            return;
+
+        NPC? visual = this.actor?.Visual
+            ?? Game1.currentLocation.characters
+                .FirstOrDefault(character => character.Name == InternalName);
+        if (visual is null || !ReferenceEquals(visual.currentLocation, Game1.currentLocation))
+            return;
+
+        ShadowFarmer? presentation = this.actor?.Shadow;
+        presentation ??= this.remotePresentation ??= this.CreateRemotePresentation();
+        presentation.Position = visual.Position;
+        presentation.currentLocation = visual.currentLocation;
+        presentation.FacingDirection = visual.FacingDirection;
+        presentation.FarmerSprite.faceDirection(visual.FacingDirection);
+
+        try
+        {
+            presentation.draw(spriteBatch);
+        }
+        catch (Exception ex)
+        {
+            if (!this.drawFailureLogged)
+            {
+                this.drawFailureLogged = true;
+                this.monitor.Log($"Could not draw Farmer-style companion: {ex.Message}", LogLevel.Warn);
+            }
+        }
+    }
+
     public void Cleanup()
     {
         this.actor?.Remove(this.monitor);
         this.actor = null;
+        this.remotePresentation = null;
         this.ResetBehaviorTargets();
         this.status = "等待生成";
         this.failureReason = null;
@@ -199,7 +256,8 @@ internal sealed class CompanionController
 
         this.WarpToPlayerLocationIfNeeded();
         NPC npc = this.actor.Visual;
-        float distance = Vector2.Distance(npc.Tile, Game1.player.Tile);
+        Point followAnchor = this.GetSafePlayerAnchor(npc.currentLocation);
+        float distance = Vector2.Distance(npc.Tile, followAnchor.ToVector2());
 
         if (distance > TeleportDistanceTiles)
         {
@@ -211,14 +269,18 @@ internal sealed class CompanionController
         {
             npc.controller = null;
             npc.Halt();
-            npc.faceGeneralDirection(Game1.player.Position, 0, opposite: false, useTileCalculations: false);
+            npc.faceGeneralDirection(
+                followAnchor.ToVector2() * Game1.tileSize,
+                0,
+                opposite: false,
+                useTileCalculations: false);
             this.status = "跟随中：已在玩家身边";
             return;
         }
 
         if (this.pathCooldown <= 0)
         {
-            Point target = this.FindSafeNearbyTile(npc.currentLocation, Game1.player.TilePoint);
+            Point target = this.FindSafeNearbyTile(npc.currentLocation, followAnchor);
             this.TryStartPath(target, "跟随玩家");
             this.pathCooldown = 15;
         }
@@ -297,9 +359,10 @@ internal sealed class CompanionController
         {
             this.status = "TrashForage：低频扫描中，未发现安全目标";
             this.failureReason = null;
-            if (Vector2.Distance(npc.Tile, Game1.player.Tile) > 6 && this.pathCooldown <= 0)
+            Point safeAnchor = this.GetSafePlayerAnchor(npc.currentLocation);
+            if (Vector2.Distance(npc.Tile, safeAnchor.ToVector2()) > 6 && this.pathCooldown <= 0)
             {
-                this.TryStartPath(this.FindSafeNearbyTile(npc.currentLocation, Game1.player.TilePoint), "保持在玩家附近");
+                this.TryStartPath(this.FindSafeNearbyTile(npc.currentLocation, safeAnchor), "保持在玩家附近");
                 this.pathCooldown = 30;
             }
             return;
@@ -369,7 +432,7 @@ internal sealed class CompanionController
         if (ReferenceEquals(this.actor.Visual.currentLocation, playerLocation))
             return;
 
-        Point tile = this.FindSafeNearbyTile(playerLocation, Game1.player.TilePoint);
+        Point tile = this.FindSafeNearbyTile(playerLocation, this.GetSafePlayerAnchor(playerLocation));
         this.actor.WarpTo(playerLocation, tile);
         this.ResetBehaviorTargets();
         this.status = "已跟随玩家切换地点";
@@ -381,7 +444,7 @@ internal sealed class CompanionController
             return;
 
         GameLocation location = Game1.player.currentLocation;
-        Point tile = this.FindSafeNearbyTile(location, Game1.player.TilePoint);
+        Point tile = this.FindSafeNearbyTile(location, this.GetSafePlayerAnchor(location));
         this.actor.WarpTo(location, tile);
         this.status = reason;
         this.monitor.Log(reason, LogLevel.Debug);
@@ -403,7 +466,7 @@ internal sealed class CompanionController
         foreach (Point offset in offsets)
         {
             Point candidate = new(anchor.X + offset.X, anchor.Y + offset.Y);
-            if (this.IsSafeStandTile(location, candidate))
+            if (candidate != Game1.player.TilePoint && this.IsSafeStandTile(location, candidate))
                 return candidate;
         }
 
@@ -524,5 +587,37 @@ internal sealed class CompanionController
                 location.characters.Remove(duplicate);
             }
         }
+    }
+
+    private Point GetSafePlayerAnchor(GameLocation location)
+    {
+        if (location is FarmHouse farmhouse)
+        {
+            try
+            {
+                Point bed = farmhouse.GetPlayerBedSpot();
+                Point player = Game1.player.TilePoint;
+                int bedDistance = Math.Max(Math.Abs(player.X - bed.X), Math.Abs(player.Y - bed.Y));
+                if (bedDistance <= 5)
+                    return farmhouse.getEntryLocation();
+            }
+            catch
+            {
+                return farmhouse.getEntryLocation();
+            }
+        }
+
+        return Game1.player.TilePoint;
+    }
+
+    private ShadowFarmer CreateRemotePresentation()
+    {
+        ShadowFarmer presentation = new()
+        {
+            Name = InternalName + "_presentation",
+            displayName = "StardewMate"
+        };
+        CompanionAppearanceService.Apply(presentation, this.appearance);
+        return presentation;
     }
 }

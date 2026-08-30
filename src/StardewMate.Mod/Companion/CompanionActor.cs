@@ -1,6 +1,8 @@
 using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
+using StardewMate.Mod.Appearance;
+using StardewMate.Mod.Persistence;
 
 namespace StardewMate.Mod.Companion;
 
@@ -22,6 +24,12 @@ internal sealed class CompanionActor
         this.Shadow.Position = this.Visual.Position;
         this.Shadow.currentLocation = this.Visual.currentLocation ?? Game1.player.currentLocation;
         this.Shadow.FacingDirection = this.Visual.FacingDirection;
+        this.Shadow.FarmerSprite.faceDirection(this.Visual.FacingDirection);
+    }
+
+    public void ApplyAppearance(CompanionAppearanceData appearance)
+    {
+        CompanionAppearanceService.Apply(this.Shadow, appearance);
     }
 
     public void WarpTo(GameLocation target, Point tile)

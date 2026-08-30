@@ -1,4 +1,3 @@
-using Microsoft.Xna.Framework.Graphics;
 using StardewValley;
 
 namespace StardewMate.Mod.Companion;
@@ -9,7 +8,4 @@ namespace StardewMate.Mod.Companion;
 /// </summary>
 internal sealed class ShadowFarmer : Farmer
 {
-    public override void draw(SpriteBatch b)
-    {
-    }
 }
