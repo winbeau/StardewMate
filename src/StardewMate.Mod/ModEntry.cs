@@ -1,6 +1,7 @@
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
 using StardewValley;
+using StardewMate.Core.Activation;
 using StardewMate.Core.Intents;
 using StardewMate.Core.Knowledge;
 using StardewMate.Core.Memory;
@@ -16,7 +17,7 @@ namespace StardewMate.Mod;
 
 public sealed class ModEntry : StardewModdingAPI.Mod
 {
-    private const string SaveDataKey = "stardewmate/save-data";
+    private const string SaveDataKey = "save-data";
 
     private readonly CommandRouter commandRouter = new();
     private readonly CompanionTaskCoordinator tasks = new();
@@ -26,6 +27,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
     private CompanionController? companion;
     private CompanionRuntimeSnapshot remoteSnapshot = new();
     private bool pendingEnablePrompt;
+    private bool saveCreatedThisSession;
     private long hostStateVersion;
     private long remoteStateVersion = -1;
     private string lastBroadcastSignature = string.Empty;
@@ -41,6 +43,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         this.Monitor.Log("StardewMate loaded.", LogLevel.Info);
         helper.Events.Content.AssetRequested += this.OnAssetRequested;
+        helper.Events.GameLoop.SaveCreated += this.OnSaveCreated;
         helper.Events.GameLoop.SaveLoaded += this.OnSaveLoaded;
         helper.Events.GameLoop.Saving += this.OnSaving;
         helper.Events.GameLoop.UpdateTicked += this.OnUpdateTicked;
@@ -69,17 +72,31 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         if (!Context.IsMainPlayer)
             return;
 
-        this.saveData = this.Helper.Data.ReadSaveData<StardewMateSaveData>(SaveDataKey)
-            ?? this.CreateDefaultSaveData();
+        try
+        {
+            this.saveData = this.Helper.Data.ReadSaveData<StardewMateSaveData>(SaveDataKey)
+                ?? this.CreateDefaultSaveData();
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log(
+                $"Could not read StardewMate save data; using a safe disabled default. {ex.Message}",
+                LogLevel.Warn);
+            this.saveData = this.CreateDefaultSaveData();
+        }
+
         this.saveData.Memory ??= new CompanionMemoryState();
         this.tasks.Restore(this.saveData.CurrentMode, this.saveData.CurrentTask);
 
-        if (!this.saveData.HasPrompted && IsBrandNewSave())
+        if (!this.saveData.HasPrompted && IsPromptEligible())
         {
             this.pendingEnablePrompt = true;
+            this.saveCreatedThisSession = false;
             this.BroadcastCompanionState();
             return;
         }
+
+        this.saveCreatedThisSession = false;
 
         if (!this.saveData.HasPrompted)
         {
@@ -100,6 +117,12 @@ public sealed class ModEntry : StardewModdingAPI.Mod
                 () => CompanionSpriteFactory.Create(Game1.graphics.GraphicsDevice),
                 AssetLoadPriority.Exclusive);
         }
+    }
+
+    private void OnSaveCreated(object? sender, SaveCreatedEventArgs e)
+    {
+        if (Context.IsMainPlayer)
+            this.saveCreatedThisSession = true;
     }
 
     private void OnUpdateTicked(object? sender, UpdateTickedEventArgs e)
@@ -155,6 +178,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
     {
         this.companion?.Cleanup();
         this.pendingEnablePrompt = false;
+        this.saveCreatedThisSession = false;
         this.saveData = new StardewMateSaveData();
         this.remoteSnapshot = new CompanionRuntimeSnapshot();
         this.hostStateVersion = 0;
@@ -385,10 +409,10 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
     private StardewMateSaveData CreateDefaultSaveData()
     {
-        bool isNew = IsBrandNewSave();
+        bool isEligibleForPrompt = IsPromptEligible();
         return new StardewMateSaveData
         {
-            HasPrompted = !isNew,
+            HasPrompted = !isEligibleForPrompt,
             Enabled = false,
             CurrentMode = CompanionMode.Follow
         };
@@ -404,8 +428,12 @@ public sealed class ModEntry : StardewModdingAPI.Mod
             : $"{result.Title}：{string.Join("\n", result.Lines)}";
     }
 
-    private static bool IsBrandNewSave()
+    private bool IsPromptEligible()
     {
-        return Game1.Date.TotalDays == 0;
+        return SaveActivationPolicy.IsPromptEligible(
+            this.saveCreatedThisSession,
+            Game1.year,
+            Game1.currentSeason,
+            Game1.dayOfMonth);
     }
 }
