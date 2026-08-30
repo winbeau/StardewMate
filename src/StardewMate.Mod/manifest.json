@@ -2,7 +2,7 @@
   "Name": "StardewMate",
   "Author": "genev",
   "Version": "0.1.0",
-  "Description": "A minimal SMAPI mod foundation for a future AI farm companion.",
+  "Description": "A visible, deterministic farm companion for Stardew Valley.",
   "UniqueID": "genev.StardewMate",
   "EntryDll": "StardewMate.dll",
   "MinimumApiVersion": "4.0.0"

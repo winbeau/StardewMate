@@ -26,6 +26,9 @@ coverage*.xml
 *.snupkg
 packages/
 
+# External reference repositories
+/refer-repos/
+
 # Operating-system files
 .DS_Store
 Thumbs.db

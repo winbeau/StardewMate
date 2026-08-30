@@ -1,3 +1,5 @@
 <Solution>
-  <Project Path="StardewMate.csproj" />
+  <Project Path="src/StardewMate.Core/StardewMate.Core.csproj" />
+  <Project Path="src/StardewMate.Mod/StardewMate.Mod.csproj" />
+  <Project Path="tests/StardewMate.Tests/StardewMate.Tests.csproj" />
 </Solution>
