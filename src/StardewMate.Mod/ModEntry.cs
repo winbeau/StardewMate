@@ -6,6 +6,7 @@ using StardewMate.Core.Intents;
 using StardewMate.Core.Knowledge;
 using StardewMate.Core.Memory;
 using StardewMate.Core.Tasks;
+using StardewMate.Mod.Appearance;
 using StardewMate.Mod.Companion;
 using StardewMate.Mod.Config;
 using StardewMate.Mod.Knowledge;
@@ -26,7 +27,9 @@ public sealed class ModEntry : StardewModdingAPI.Mod
     private StardewMateSaveData saveData = new();
     private CompanionController? companion;
     private CompanionRuntimeSnapshot remoteSnapshot = new();
+    private CompanionAppearanceData remoteAppearance = new();
     private bool pendingEnablePrompt;
+    private bool pendingAppearanceSetup;
     private bool saveCreatedThisSession;
     private long hostStateVersion;
     private long remoteStateVersion = -1;
@@ -48,6 +51,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         helper.Events.GameLoop.Saving += this.OnSaving;
         helper.Events.GameLoop.UpdateTicked += this.OnUpdateTicked;
         helper.Events.GameLoop.ReturnedToTitle += this.OnReturnedToTitle;
+        helper.Events.Display.RenderedWorld += this.OnRenderedWorld;
         helper.Events.Input.ButtonPressed += this.OnButtonPressed;
         helper.Events.Multiplayer.ModMessageReceived += this.OnModMessageReceived;
         helper.Events.Multiplayer.PeerConnected += this.OnPeerConnected;
@@ -60,6 +64,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         this.companion?.Cleanup();
         this.pendingEnablePrompt = false;
+        this.pendingAppearanceSetup = false;
         this.hostStateVersion = 0;
         this.remoteStateVersion = -1;
         this.remoteSnapshot = new CompanionRuntimeSnapshot
@@ -67,6 +72,8 @@ public sealed class ModEntry : StardewModdingAPI.Mod
             Status = Context.IsMainPlayer ? "未启用" : "等待房主同步",
             CurrentTask = "无"
         };
+        this.remoteAppearance = new CompanionAppearanceData();
+        this.companion?.SetAppearance(this.remoteAppearance);
         this.lastBroadcastSignature = string.Empty;
 
         if (!Context.IsMainPlayer)
@@ -86,6 +93,10 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         }
 
         this.saveData.Memory ??= new CompanionMemoryState();
+        this.saveData.Appearance ??= CompanionAppearanceService.FromFarmer(Game1.player);
+        if (!this.saveData.AppearanceConfigured)
+            this.saveData.Appearance = CompanionAppearanceService.FromFarmer(Game1.player);
+        this.companion?.SetAppearance(this.saveData.Appearance);
         this.tasks.Restore(this.saveData.CurrentMode, this.saveData.CurrentTask);
 
         if (!this.saveData.HasPrompted && IsPromptEligible())
@@ -105,7 +116,12 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         }
 
         if (this.saveData.Enabled)
-            this.companion?.EnsureSpawned();
+        {
+            if (this.saveData.AppearanceConfigured)
+                this.companion?.EnsureSpawned();
+            else
+                this.pendingAppearanceSetup = true;
+        }
         this.BroadcastCompanionState();
     }
 
@@ -139,11 +155,29 @@ public sealed class ModEntry : StardewModdingAPI.Mod
             this.ShowEnablePrompt();
         }
 
-        if (Context.IsMainPlayer && this.saveData.Enabled)
+        if (this.pendingAppearanceSetup
+            && Context.IsMainPlayer
+            && Context.IsPlayerFree
+            && Game1.activeClickableMenu is null
+            && !Game1.eventUp)
+        {
+            this.ShowAppearanceSetup();
+        }
+
+        if (Context.IsMainPlayer
+            && this.saveData.Enabled
+            && this.saveData.AppearanceConfigured)
+        {
             this.companion?.Update(Game1.Date.TotalDays);
+        }
 
         if (Context.IsMainPlayer && e.IsMultipleOf(15))
             this.BroadcastCompanionState();
+    }
+
+    private void OnRenderedWorld(object? sender, RenderedWorldEventArgs e)
+    {
+        this.companion?.Draw(e.SpriteBatch, this.IsCompanionEnabled());
     }
 
     private void OnButtonPressed(object? sender, ButtonPressedEventArgs e)
@@ -178,9 +212,11 @@ public sealed class ModEntry : StardewModdingAPI.Mod
     {
         this.companion?.Cleanup();
         this.pendingEnablePrompt = false;
+        this.pendingAppearanceSetup = false;
         this.saveCreatedThisSession = false;
         this.saveData = new StardewMateSaveData();
         this.remoteSnapshot = new CompanionRuntimeSnapshot();
+        this.remoteAppearance = new CompanionAppearanceData();
         this.hostStateVersion = 0;
         this.remoteStateVersion = -1;
         this.lastBroadcastSignature = string.Empty;
@@ -213,7 +249,8 @@ public sealed class ModEntry : StardewModdingAPI.Mod
                     message,
                     Game1.uniqueIDForThisGame,
                     this.remoteStateVersion,
-                    out CompanionRuntimeSnapshot snapshot))
+                    out CompanionRuntimeSnapshot snapshot,
+                    out CompanionAppearanceData appearance))
             {
                 this.Monitor.Log("Rejected invalid or stale companion state from host.", LogLevel.Warn);
                 return;
@@ -221,6 +258,8 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
             this.remoteStateVersion = message.StateVersion;
             this.remoteSnapshot = snapshot;
+            this.remoteAppearance = appearance;
+            this.companion?.SetAppearance(this.remoteAppearance);
         }
         catch (Exception ex)
         {
@@ -252,8 +291,11 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         if (this.saveData.Enabled)
         {
-            this.companion?.EnsureSpawned();
-            Game1.addHUDMessage(new HUDMessage("StardewMate 伙伴已启用。", HUDMessage.newQuest_type));
+            this.saveData.Appearance = CompanionAppearanceService.FromFarmer(Game1.player);
+            this.saveData.AppearanceConfigured = false;
+            this.companion?.SetAppearance(this.saveData.Appearance);
+            this.pendingAppearanceSetup = true;
+            Game1.addHUDMessage(new HUDMessage("StardewMate 已启用，请先创建伙伴外观。", HUDMessage.newQuest_type));
         }
         else
         {
@@ -261,6 +303,28 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         }
 
         this.BroadcastCompanionState();
+    }
+
+    private void ShowAppearanceSetup()
+    {
+        this.pendingAppearanceSetup = false;
+        Game1.activeClickableMenu = new CompanionAppearanceMenu(
+            this.saveData.Appearance,
+            this.OnAppearanceConfirmed);
+        Game1.playSound("bigSelect");
+    }
+
+    private void OnAppearanceConfirmed(CompanionAppearanceData appearance)
+    {
+        this.saveData.Appearance = appearance.Copy();
+        this.saveData.AppearanceConfigured = true;
+        this.companion?.SetAppearance(this.saveData.Appearance);
+        this.companion?.EnsureSpawned();
+        this.CaptureRuntimeState();
+        this.Helper.Data.WriteSaveData(SaveDataKey, this.saveData);
+        this.BroadcastCompanionState();
+        Game1.activeClickableMenu = null;
+        Game1.addHUDMessage(new HUDMessage("StardewMate 伙伴外观已保存。", HUDMessage.newQuest_type));
     }
 
     private string SubmitPhoneInput(string input)
@@ -367,7 +431,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
             return;
 
         CompanionRuntimeSnapshot snapshot = this.GetCurrentSnapshot();
-        string signature = CompanionMultiplayerProtocol.Signature(snapshot);
+        string signature = CompanionMultiplayerProtocol.Signature(snapshot, this.saveData.Appearance);
         if (playerId is null && string.Equals(signature, this.lastBroadcastSignature, StringComparison.Ordinal))
             return;
 
@@ -375,7 +439,8 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         CompanionStateMessage message = CompanionMultiplayerProtocol.Create(
             Game1.uniqueIDForThisGame,
             this.hostStateVersion,
-            snapshot);
+            snapshot,
+            this.saveData.Appearance);
         if (playerId.HasValue)
         {
             this.Helper.Multiplayer.SendMessage(

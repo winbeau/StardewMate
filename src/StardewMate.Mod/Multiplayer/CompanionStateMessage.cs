@@ -1,10 +1,11 @@
 using StardewMate.Core.Tasks;
+using StardewMate.Mod.Persistence;
 
 namespace StardewMate.Mod.Multiplayer;
 
 internal sealed class CompanionStateMessage
 {
-    public const int CurrentProtocolVersion = 1;
+    public const int CurrentProtocolVersion = 2;
 
     public int ProtocolVersion { get; set; } = CurrentProtocolVersion;
 
@@ -27,4 +28,6 @@ internal sealed class CompanionStateMessage
     public float TileX { get; set; }
 
     public float TileY { get; set; }
+
+    public CompanionAppearanceData Appearance { get; set; } = new();
 }

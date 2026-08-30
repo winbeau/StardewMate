@@ -1,5 +1,7 @@
 using StardewMate.Core.Tasks;
+using StardewMate.Mod.Appearance;
 using StardewMate.Mod.Companion;
+using StardewMate.Mod.Persistence;
 
 namespace StardewMate.Mod.Multiplayer;
 
@@ -11,7 +13,8 @@ internal static class CompanionMultiplayerProtocol
     public static CompanionStateMessage Create(
         ulong saveId,
         long stateVersion,
-        CompanionRuntimeSnapshot snapshot)
+        CompanionRuntimeSnapshot snapshot,
+        CompanionAppearanceData appearance)
     {
         return new CompanionStateMessage
         {
@@ -24,7 +27,8 @@ internal static class CompanionMultiplayerProtocol
             FailureReason = ClampNullable(snapshot.FailureReason),
             LocationName = Clamp(snapshot.LocationName),
             TileX = snapshot.TileX,
-            TileY = snapshot.TileY
+            TileY = snapshot.TileY,
+            Appearance = appearance.Copy()
         };
     }
 
@@ -32,9 +36,11 @@ internal static class CompanionMultiplayerProtocol
         CompanionStateMessage? message,
         ulong expectedSaveId,
         long minimumStateVersion,
-        out CompanionRuntimeSnapshot snapshot)
+        out CompanionRuntimeSnapshot snapshot,
+        out CompanionAppearanceData appearance)
     {
         snapshot = new CompanionRuntimeSnapshot();
+        appearance = new CompanionAppearanceData();
         if (message is null
             || message.ProtocolVersion != CompanionStateMessage.CurrentProtocolVersion
             || message.SaveId != expectedSaveId
@@ -46,7 +52,8 @@ internal static class CompanionMultiplayerProtocol
             || !IsValidNullableText(message.FailureReason)
             || !IsValidText(message.LocationName)
             || !float.IsFinite(message.TileX)
-            || !float.IsFinite(message.TileY))
+            || !float.IsFinite(message.TileY)
+            || !IsValidAppearance(message.Appearance))
         {
             return false;
         }
@@ -62,10 +69,13 @@ internal static class CompanionMultiplayerProtocol
             TileX = message.TileX,
             TileY = message.TileY
         };
+        appearance = message.Appearance.Copy();
         return true;
     }
 
-    public static string Signature(CompanionRuntimeSnapshot snapshot)
+    public static string Signature(
+        CompanionRuntimeSnapshot snapshot,
+        CompanionAppearanceData appearance)
     {
         return string.Join(
             "|",
@@ -76,7 +86,8 @@ internal static class CompanionMultiplayerProtocol
             snapshot.FailureReason,
             snapshot.LocationName,
             MathF.Round(snapshot.TileX, 1),
-            MathF.Round(snapshot.TileY, 1));
+            MathF.Round(snapshot.TileY, 1),
+            CompanionAppearanceService.Signature(appearance));
     }
 
     private static string Clamp(string? value)
@@ -98,5 +109,21 @@ internal static class CompanionMultiplayerProtocol
     private static bool IsValidNullableText(string? value)
     {
         return value is null || value.Length <= MaximumTextLength;
+    }
+
+    private static bool IsValidAppearance(CompanionAppearanceData? appearance)
+    {
+        return appearance is not null
+            && appearance.Skin is >= 0 and <= 23
+            && appearance.Hair is >= 0 and <= 10000
+            && appearance.Accessory is >= -1 and <= 29
+            && IsValidStyleId(appearance.Shirt)
+            && IsValidStyleId(appearance.Pants)
+            && IsValidStyleId(appearance.Shoes);
+    }
+
+    private static bool IsValidStyleId(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value) && value.Length <= 64;
     }
 }

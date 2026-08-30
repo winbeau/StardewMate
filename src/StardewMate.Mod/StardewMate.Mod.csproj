@@ -6,7 +6,7 @@
     <LangVersion>10.0</LangVersion>
     <AssemblyName>StardewMate</AssemblyName>
     <RootNamespace>StardewMate.Mod</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <GamePath>D:\Steam\steamapps\common\Stardew Valley</GamePath>
     <EnableModDeploy>false</EnableModDeploy>
     <EnableModZip>true</EnableModZip>

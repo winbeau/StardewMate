@@ -5,6 +5,7 @@ using StardewValley;
 using StardewValley.Locations;
 using StardewValley.Pathfinding;
 using StardewValley.Tools;
+using StardewMate.Core.Navigation;
 using StardewMate.Core.Tasks;
 using StardewMate.Mod.Appearance;
 using StardewMate.Mod.Persistence;
@@ -254,7 +255,8 @@ internal sealed class CompanionController
         if (this.actor is null)
             return;
 
-        this.WarpToPlayerLocationIfNeeded();
+        if (!this.WarpToPlayerLocationIfNeeded())
+            return;
         NPC npc = this.actor.Visual;
         Point followAnchor = this.GetSafePlayerAnchor(npc.currentLocation);
         float distance = Vector2.Distance(npc.Tile, followAnchor.ToVector2());
@@ -300,7 +302,8 @@ internal sealed class CompanionController
             return;
         }
 
-        this.WarpToPlayerLocationIfNeeded();
+        if (!this.WarpToPlayerLocationIfNeeded())
+            return;
         NPC npc = this.actor.Visual;
 
         if (this.fishStandingTile is null || this.fishWaterTile is null)
@@ -346,7 +349,8 @@ internal sealed class CompanionController
         if (this.actor is null)
             return;
 
-        this.WarpToPlayerLocationIfNeeded();
+        if (!this.WarpToPlayerLocationIfNeeded())
+            return;
         NPC npc = this.actor.Visual;
 
         if (this.trashTargetTile is null && this.behaviorScanCooldown <= 0)
@@ -423,19 +427,28 @@ internal sealed class CompanionController
         }
     }
 
-    private void WarpToPlayerLocationIfNeeded()
+    private bool WarpToPlayerLocationIfNeeded()
     {
         if (this.actor is null)
-            return;
+            return false;
 
         GameLocation playerLocation = Game1.player.currentLocation;
         if (ReferenceEquals(this.actor.Visual.currentLocation, playerLocation))
-            return;
+            return true;
+
+        if (playerLocation is FarmHouse farmhouse && this.IsPlayerInProtectedBedArea(farmhouse))
+        {
+            this.actor.Visual.controller = null;
+            this.actor.Visual.Halt();
+            this.status = "在农舍门外等待，避免堵住床边通道";
+            return false;
+        }
 
         Point tile = this.FindSafeNearbyTile(playerLocation, this.GetSafePlayerAnchor(playerLocation));
         this.actor.WarpTo(playerLocation, tile);
         this.ResetBehaviorTargets();
         this.status = "已跟随玩家切换地点";
+        return true;
     }
 
     private void TeleportNearPlayer(string reason)
@@ -597,9 +610,14 @@ internal sealed class CompanionController
             {
                 Point bed = farmhouse.GetPlayerBedSpot();
                 Point player = Game1.player.TilePoint;
-                int bedDistance = Math.Max(Math.Abs(player.X - bed.X), Math.Abs(player.Y - bed.Y));
-                if (bedDistance <= 5)
+                if (CompanionSpawnPolicy.ShouldUseFarmhouseEntry(
+                        player.X,
+                        player.Y,
+                        bed.X,
+                        bed.Y))
+                {
                     return farmhouse.getEntryLocation();
+                }
             }
             catch
             {
@@ -608,6 +626,24 @@ internal sealed class CompanionController
         }
 
         return Game1.player.TilePoint;
+    }
+
+    private bool IsPlayerInProtectedBedArea(FarmHouse farmhouse)
+    {
+        try
+        {
+            Point bed = farmhouse.GetPlayerBedSpot();
+            Point player = Game1.player.TilePoint;
+            return CompanionSpawnPolicy.ShouldUseFarmhouseEntry(
+                player.X,
+                player.Y,
+                bed.X,
+                bed.Y);
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private ShadowFarmer CreateRemotePresentation()
