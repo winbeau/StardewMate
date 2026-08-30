@@ -1,10 +1,16 @@
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
 using StardewValley;
+using StardewMate.Core.Intents;
+using StardewMate.Core.Knowledge;
+using StardewMate.Core.Memory;
 using StardewMate.Core.Tasks;
 using StardewMate.Mod.Companion;
 using StardewMate.Mod.Config;
+using StardewMate.Mod.Knowledge;
+using StardewMate.Mod.Multiplayer;
 using StardewMate.Mod.Persistence;
+using StardewMate.Mod.UI;
 
 namespace StardewMate.Mod;
 
@@ -12,11 +18,17 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 {
     private const string SaveDataKey = "stardewmate/save-data";
 
+    private readonly CommandRouter commandRouter = new();
     private readonly CompanionTaskCoordinator tasks = new();
+    private readonly IKnowledgeQueryService knowledge = new LocalKnowledgeQueryService();
     private ModConfig config = new();
     private StardewMateSaveData saveData = new();
     private CompanionController? companion;
+    private CompanionRuntimeSnapshot remoteSnapshot = new();
     private bool pendingEnablePrompt;
+    private long hostStateVersion;
+    private long remoteStateVersion = -1;
+    private string lastBroadcastSignature = string.Empty;
 
     public override void Entry(IModHelper helper)
     {
@@ -33,6 +45,9 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         helper.Events.GameLoop.Saving += this.OnSaving;
         helper.Events.GameLoop.UpdateTicked += this.OnUpdateTicked;
         helper.Events.GameLoop.ReturnedToTitle += this.OnReturnedToTitle;
+        helper.Events.Input.ButtonPressed += this.OnButtonPressed;
+        helper.Events.Multiplayer.ModMessageReceived += this.OnModMessageReceived;
+        helper.Events.Multiplayer.PeerConnected += this.OnPeerConnected;
     }
 
     private void OnSaveLoaded(object? sender, SaveLoadedEventArgs e)
@@ -42,17 +57,27 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         this.companion?.Cleanup();
         this.pendingEnablePrompt = false;
+        this.hostStateVersion = 0;
+        this.remoteStateVersion = -1;
+        this.remoteSnapshot = new CompanionRuntimeSnapshot
+        {
+            Status = Context.IsMainPlayer ? "未启用" : "等待房主同步",
+            CurrentTask = "无"
+        };
+        this.lastBroadcastSignature = string.Empty;
 
         if (!Context.IsMainPlayer)
             return;
 
         this.saveData = this.Helper.Data.ReadSaveData<StardewMateSaveData>(SaveDataKey)
             ?? this.CreateDefaultSaveData();
+        this.saveData.Memory ??= new CompanionMemoryState();
         this.tasks.Restore(this.saveData.CurrentMode, this.saveData.CurrentTask);
 
         if (!this.saveData.HasPrompted && IsBrandNewSave())
         {
             this.pendingEnablePrompt = true;
+            this.BroadcastCompanionState();
             return;
         }
 
@@ -64,6 +89,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         if (this.saveData.Enabled)
             this.companion?.EnsureSpawned();
+        this.BroadcastCompanionState();
     }
 
     private void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
@@ -92,6 +118,28 @@ public sealed class ModEntry : StardewModdingAPI.Mod
 
         if (Context.IsMainPlayer && this.saveData.Enabled)
             this.companion?.Update(Game1.Date.TotalDays);
+
+        if (Context.IsMainPlayer && e.IsMultipleOf(15))
+            this.BroadcastCompanionState();
+    }
+
+    private void OnButtonPressed(object? sender, ButtonPressedEventArgs e)
+    {
+        if (!Context.IsWorldReady
+            || e.Button != this.config.OpenPhoneKey
+            || Game1.activeClickableMenu is not null
+            || Game1.eventUp)
+        {
+            return;
+        }
+
+        this.Helper.Input.Suppress(e.Button);
+        Game1.activeClickableMenu = new StardewMatePhoneMenu(
+            this.BuildPhoneHistory(),
+            this.GetCurrentSnapshot,
+            this.SubmitPhoneInput,
+            this.CancelCurrentTask);
+        Game1.playSound("bigSelect");
     }
 
     private void OnSaving(object? sender, SavingEventArgs e)
@@ -108,7 +156,52 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         this.companion?.Cleanup();
         this.pendingEnablePrompt = false;
         this.saveData = new StardewMateSaveData();
+        this.remoteSnapshot = new CompanionRuntimeSnapshot();
+        this.hostStateVersion = 0;
+        this.remoteStateVersion = -1;
+        this.lastBroadcastSignature = string.Empty;
         this.tasks.Restore(CompanionMode.Follow, currentTask: null);
+    }
+
+    private void OnPeerConnected(object? sender, PeerConnectedEventArgs e)
+    {
+        if (!Context.IsWorldReady || !Context.IsMainPlayer)
+            return;
+
+        this.BroadcastCompanionState(e.Peer.PlayerID);
+    }
+
+    private void OnModMessageReceived(object? sender, ModMessageReceivedEventArgs e)
+    {
+        if (!Context.IsWorldReady
+            || Context.IsMainPlayer
+            || !string.Equals(e.FromModID, this.ModManifest.UniqueID, StringComparison.Ordinal)
+            || !string.Equals(e.Type, CompanionMultiplayerProtocol.StateMessageType, StringComparison.Ordinal)
+            || e.FromPlayerID != Game1.MasterPlayer.UniqueMultiplayerID)
+        {
+            return;
+        }
+
+        try
+        {
+            CompanionStateMessage message = e.ReadAs<CompanionStateMessage>();
+            if (!CompanionMultiplayerProtocol.TryValidate(
+                    message,
+                    Game1.uniqueIDForThisGame,
+                    this.remoteStateVersion,
+                    out CompanionRuntimeSnapshot snapshot))
+            {
+                this.Monitor.Log("Rejected invalid or stale companion state from host.", LogLevel.Warn);
+                return;
+            }
+
+            this.remoteStateVersion = message.StateVersion;
+            this.remoteSnapshot = snapshot;
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"Failed reading companion state: {ex.Message}", LogLevel.Warn);
+        }
     }
 
     private void ShowEnablePrompt()
@@ -142,6 +235,145 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         {
             Game1.addHUDMessage(new HUDMessage("StardewMate 暂未启用。", HUDMessage.newQuest_type));
         }
+
+        this.BroadcastCompanionState();
+    }
+
+    private string SubmitPhoneInput(string input)
+    {
+        RoutedIntent intent = this.commandRouter.Route(input);
+        this.Remember(MemorySpeaker.Player, input);
+
+        string response;
+        if (!intent.IsRecognized)
+        {
+            response = "我没有把这句话映射到安全白名单。可试试：跟着我、去钓鱼、停下、今天谁生日。";
+        }
+        else if (intent.Category == CompanionIntentCategory.Query)
+        {
+            response = FormatKnowledgeResult(this.knowledge.Query(intent));
+        }
+        else
+        {
+            CompanionCommandContext context = new(
+                this.IsCompanionEnabled(),
+                Context.IsMainPlayer,
+                this.companion?.HasFishingRod ?? false);
+            TaskTransitionResult result = this.tasks.ApplyExplicit(intent, context, Game1.Date.TotalDays);
+            response = result.Message;
+            if (result.Succeeded)
+            {
+                this.companion?.OnTaskChanged();
+                this.CaptureRuntimeState();
+                this.BroadcastCompanionState();
+            }
+        }
+
+        this.Remember(MemorySpeaker.Companion, response);
+        return response;
+    }
+
+    private string CancelCurrentTask()
+    {
+        return this.SubmitPhoneInput("停下");
+    }
+
+    private CompanionRuntimeSnapshot GetCurrentSnapshot()
+    {
+        if (!Context.IsMainPlayer)
+        {
+            return new CompanionRuntimeSnapshot
+            {
+                Enabled = this.remoteSnapshot.Enabled,
+                Mode = this.remoteSnapshot.Mode,
+                Status = this.remoteSnapshot.Status + " · 仅房主可下达任务",
+                CurrentTask = this.remoteSnapshot.CurrentTask,
+                FailureReason = this.remoteSnapshot.FailureReason,
+                LocationName = this.remoteSnapshot.LocationName,
+                TileX = this.remoteSnapshot.TileX,
+                TileY = this.remoteSnapshot.TileY
+            };
+        }
+
+        return this.companion?.GetSnapshot(this.saveData.Enabled)
+            ?? new CompanionRuntimeSnapshot
+            {
+                Enabled = this.saveData.Enabled,
+                Mode = this.saveData.Enabled ? this.tasks.Mode : CompanionMode.Disabled,
+                Status = this.saveData.Enabled ? "等待伙伴生成" : "未启用",
+                CurrentTask = this.tasks.CurrentTask?.Description ?? "无"
+            };
+    }
+
+    private IEnumerable<PhoneLine> BuildPhoneHistory()
+    {
+        if (!Context.IsMainPlayer)
+            return Array.Empty<PhoneLine>();
+
+        return this.saveData.Memory.ShortTerm
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Content))
+            .Select(entry => new PhoneLine(
+                entry.Speaker switch
+                {
+                    MemorySpeaker.Player => PhoneLineKind.Player,
+                    MemorySpeaker.Companion => PhoneLineKind.Companion,
+                    _ => PhoneLineKind.System
+                },
+                entry.Content));
+    }
+
+    private void Remember(MemorySpeaker speaker, string content)
+    {
+        if (!Context.IsMainPlayer || string.IsNullOrWhiteSpace(content))
+            return;
+
+        this.saveData.Memory.Add(new MemoryEntry
+        {
+            Layer = MemoryLayer.ShortTerm,
+            Speaker = speaker,
+            Day = Game1.Date.TotalDays,
+            Content = content.Trim(),
+            Importance = speaker == MemorySpeaker.Player ? 0.55 : 0.4
+        });
+    }
+
+    private void BroadcastCompanionState(long? playerId = null)
+    {
+        if (!Context.IsWorldReady || !Context.IsMainPlayer)
+            return;
+
+        CompanionRuntimeSnapshot snapshot = this.GetCurrentSnapshot();
+        string signature = CompanionMultiplayerProtocol.Signature(snapshot);
+        if (playerId is null && string.Equals(signature, this.lastBroadcastSignature, StringComparison.Ordinal))
+            return;
+
+        this.hostStateVersion++;
+        CompanionStateMessage message = CompanionMultiplayerProtocol.Create(
+            Game1.uniqueIDForThisGame,
+            this.hostStateVersion,
+            snapshot);
+        if (playerId.HasValue)
+        {
+            this.Helper.Multiplayer.SendMessage(
+                message,
+                CompanionMultiplayerProtocol.StateMessageType,
+                modIDs: new[] { this.ModManifest.UniqueID },
+                playerIDs: new[] { playerId.Value });
+        }
+        else
+        {
+            this.Helper.Multiplayer.SendMessage(
+                message,
+                CompanionMultiplayerProtocol.StateMessageType,
+                modIDs: new[] { this.ModManifest.UniqueID });
+        }
+
+        this.lastBroadcastSignature = signature;
+    }
+
+    private bool IsCompanionEnabled()
+    {
+        return Context.IsMainPlayer ? this.saveData.Enabled : this.remoteSnapshot.Enabled;
     }
 
     private void CaptureRuntimeState()
@@ -160,6 +392,16 @@ public sealed class ModEntry : StardewModdingAPI.Mod
             Enabled = false,
             CurrentMode = CompanionMode.Follow
         };
+    }
+
+    private static string FormatKnowledgeResult(KnowledgeQueryResult result)
+    {
+        if (!result.Succeeded)
+            return result.FailureReason ?? "当前没有可靠的本地答案。";
+
+        return result.Lines.Count == 0
+            ? result.Title
+            : $"{result.Title}：{string.Join("\n", result.Lines)}";
     }
 
     private static bool IsBrandNewSave()

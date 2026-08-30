@@ -6,6 +6,8 @@ public sealed class MemoryEntry
 
     public MemoryLayer Layer { get; set; }
 
+    public MemorySpeaker Speaker { get; set; }
+
     public int Day { get; set; }
 
     public string Content { get; set; } = string.Empty;
