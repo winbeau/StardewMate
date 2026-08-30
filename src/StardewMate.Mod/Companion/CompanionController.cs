@@ -111,6 +111,13 @@ internal sealed class CompanionController
         if (this.behaviorScanCooldown > 0)
             this.behaviorScanCooldown--;
 
+        if (this.tasks.CurrentTask is { Source: CompanionTaskSource.Autonomous }
+            && IdleBehaviorSelector.Select(this.HasFishingRod) != this.tasks.Mode)
+        {
+            this.tasks.ApplyAutonomous(this.HasFishingRod, currentDay);
+            this.ResetBehaviorTargets();
+        }
+
         if (this.tasks.CurrentTask is null && this.tasks.Mode == CompanionMode.Follow)
         {
             this.idleTicks++;

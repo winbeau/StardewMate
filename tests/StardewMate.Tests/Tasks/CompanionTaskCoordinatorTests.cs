@@ -65,6 +65,21 @@ public sealed class CompanionTaskCoordinatorTests
     }
 
     [Fact]
+    public void AutonomousTaskAdaptsWhenFishingRodAvailabilityChanges()
+    {
+        CompanionTaskCoordinator coordinator = new();
+        coordinator.ApplyAutonomous(hasFishingRod: true, currentDay: 1);
+
+        TaskTransitionResult result = coordinator.ApplyAutonomous(
+            hasFishingRod: false,
+            currentDay: 1);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CompanionMode.TrashForage, coordinator.Mode);
+        Assert.Equal(CompanionTaskSource.Autonomous, coordinator.CurrentTask?.Source);
+    }
+
+    [Fact]
     public void FishFailsClosedWithoutFishingRod()
     {
         CompanionTaskCoordinator coordinator = new();
